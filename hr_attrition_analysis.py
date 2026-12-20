@@ -1,184 +1,241 @@
 """
 HR Employee Attrition Analysis
+Author: Mohammed Hashim (Data Analyst, Dubai)
 Tools: Python, Pandas, NumPy, Matplotlib
-Author: Mohammed Hashim
+
+Loads the sample/practice dataset included in this repo
+(hr_attrition_data.csv: 1,500 employee records), calculates
+attrition rates by department, satisfaction, overtime and
+other factors, writes results_summary.md and regenerates
+hr_attrition_dashboard.png.
+
+Note on the previous version: it generated synthetic data in
+code and saved to a hard-coded path (/home/claude/project4/...),
+so it failed on other machines and never read the CSV. This
+version analyses the CSV that is actually in the repo. The
+dataset itself is a practice/sample dataset, not real HR data
+from a company.
+
+Run:  python hr_attrition_analysis.py
 """
+from pathlib import Path
 
-import pandas as pd
-import numpy as np
 import matplotlib
-matplotlib.use('Agg')
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 
-np.random.seed(10)
-n = 1500
+BASE = Path(__file__).resolve().parent
 
-departments = ['Sales','IT','HR','Finance','Operations','Marketing']
-job_roles = ['Manager','Analyst','Executive','Developer','Consultant']
-education = ['High School','Bachelor','Master','PhD']
 
-age = np.random.randint(22, 60, n)
-tenure = np.random.exponential(5, n).clip(0.5, 30).round(1)
-monthly_income = np.random.normal(8000, 3000, n).clip(3000, 25000).round(0)
-satisfaction = np.random.randint(1, 5, n)
-work_life = np.random.randint(1, 5, n)
-overtime = np.random.choice(['Yes','No'], n, p=[0.3, 0.7])
-dept = np.random.choice(departments, n)
-role = np.random.choice(job_roles, n)
-edu = np.random.choice(education, n, p=[0.1, 0.5, 0.3, 0.1])
-distance = np.random.randint(1, 30, n)
+def load_and_clean(path: Path) -> pd.DataFrame:
+    df = pd.read_csv(path)
+    df.columns = [c.strip() for c in df.columns]
+    for col in ["Department", "Job_Role", "Education", "OverTime", "Attrition"]:
+        df[col] = df[col].astype(str).str.strip()
+    numeric = ["Age", "Monthly_Income_AED", "Years_At_Company",
+               "Job_Satisfaction", "Work_Life_Balance", "Distance_From_Home_km"]
+    for col in numeric:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df = df.dropna(subset=numeric + ["Attrition"]).copy()
+    df["Left"] = (df["Attrition"] == "Yes").astype(int)
+    return df
 
-attrition_prob = (
-    0.3 * (satisfaction < 2).astype(float) +
-    0.25 * (work_life < 2).astype(float) +
-    0.2 * (overtime == 'Yes').astype(float) +
-    0.15 * (tenure < 2).astype(float) +
-    0.1 * (monthly_income < 5000).astype(float)
-)
-attrition_prob = (attrition_prob / attrition_prob.max() * 0.65).clip(0, 1)
-attrition = np.where(np.random.random(n) < attrition_prob, 'Yes', 'No')
 
-df = pd.DataFrame({
-    'Employee_ID': [f'EMP{i:04d}' for i in range(1, n+1)],
-    'Age': age, 'Department': dept, 'Job_Role': role,
-    'Education': edu, 'Monthly_Income_AED': monthly_income,
-    'Years_At_Company': tenure, 'Job_Satisfaction': satisfaction,
-    'Work_Life_Balance': work_life, 'OverTime': overtime,
-    'Distance_From_Home_km': distance, 'Attrition': attrition
-})
+def rate_table(df: pd.DataFrame, column: str) -> pd.DataFrame:
+    return (df.groupby(column)["Left"]
+              .agg(employees="size", left="sum", attrition_rate_pct=lambda s: s.mean() * 100)
+              .sort_values("attrition_rate_pct", ascending=False))
 
-df.to_csv('/home/claude/project4/hr_attrition_data.csv', index=False)
 
-attr_rate = (df['Attrition'] == 'Yes').mean() * 100
-print("=" * 50)
-print("HR EMPLOYEE ATTRITION ANALYSIS REPORT")
-print("=" * 50)
-print(f"\nTotal Employees:  {len(df):,}")
-print(f"Attrition Rate:   {attr_rate:.1f}%")
-print(f"Active Employees: {(df['Attrition']=='No').sum():,}")
-print(f"Left Company:     {(df['Attrition']=='Yes').sum():,}")
+def summarise(df: pd.DataFrame) -> dict:
+    stayed, left = df[df["Left"] == 0], df[df["Left"] == 1]
+    overtime = rate_table(df, "OverTime")
+    return {
+        "rows": len(df), "left": int(df["Left"].sum()),
+        "stayed": int((df["Left"] == 0).sum()),
+        "rate": df["Left"].mean() * 100,
+        "avg_income": df["Monthly_Income_AED"].mean(),
+        "by_department": rate_table(df, "Department"),
+        "by_satisfaction": rate_table(df, "Job_Satisfaction").sort_index(),
+        "by_work_life": rate_table(df, "Work_Life_Balance").sort_index(),
+        "by_overtime": overtime,
+        "overtime_ratio": (overtime.loc["Yes", "attrition_rate_pct"]
+                           / overtime.loc["No", "attrition_rate_pct"]),
+        "by_role": rate_table(df, "Job_Role"),
+        "tenure_under_2_rate": df.loc[df["Years_At_Company"] < 2, "Left"].mean() * 100,
+        "tenure_under_2_n": int((df["Years_At_Company"] < 2).sum()),
+        "income_under_5000_rate": df.loc[df["Monthly_Income_AED"] < 5000, "Left"].mean() * 100,
+        "income_under_5000_n": int((df["Monthly_Income_AED"] < 5000).sum()),
+        "stayed_means": stayed[["Age", "Years_At_Company", "Monthly_Income_AED",
+                                "Job_Satisfaction"]].mean(),
+        "left_means": left[["Age", "Years_At_Company", "Monthly_Income_AED",
+                            "Job_Satisfaction"]].mean(),
+    }
 
-print("\nAttrition by Department:")
-dept_attr = df.groupby('Department')['Attrition'].apply(
-    lambda x: (x=='Yes').mean()*100).round(1).sort_values(ascending=False)
-for dept, rate in dept_attr.items():
-    print(f"  {dept:<15} {rate:>5.1f}%")
 
-print("\nAttrition by Satisfaction Level:")
-sat_attr = df.groupby('Job_Satisfaction')['Attrition'].apply(
-    lambda x: (x=='Yes').mean()*100).round(1)
-for sat, rate in sat_attr.items():
-    print(f"  Level {sat}: {rate:.1f}%")
+def _table(lines, title, table):
+    lines += ["", f"## {title}", "",
+              "| Group | Employees | Left | Attrition rate |", "|---|---:|---:|---:|"]
+    for name, r in table.iterrows():
+        lines.append(f"| {name} | {int(r['employees'])} | {int(r['left'])} | "
+                     f"{r['attrition_rate_pct']:.1f}% |")
 
-# Dashboard
-fig = plt.figure(figsize=(16, 10), facecolor='#0f172a')
-fig.text(0.5, 0.97, 'HR EMPLOYEE ATTRITION ANALYSIS', ha='center',
-         fontsize=20, fontweight='bold', color='white')
-fig.text(0.5, 0.935, f'1,500 Employees | Attrition Rate: {attr_rate:.1f}% | Python · Pandas · NumPy',
-         ha='center', fontsize=11, color='#94a3b8')
 
-colors = ['#f43f5e','#10b981','#3b82f6','#f59e0b','#8b5cf6','#06b6d4']
+def write_summary(s: dict, path: Path) -> None:
+    lines = [
+        "# HR Attrition Analysis — Results Summary",
+        "",
+        "Generated by `hr_attrition_analysis.py` from `hr_attrition_data.csv`",
+        "(sample/practice dataset included in this repo).",
+        "",
+        f"- Employees: {s['rows']:,}",
+        f"- Left: {s['left']:,} | Stayed: {s['stayed']:,}",
+        f"- Overall attrition rate: {s['rate']:.1f}%",
+        f"- Average monthly income: AED {s['avg_income']:,.0f}",
+        f"- Overtime attrition is {s['overtime_ratio']:.2f}x the non-overtime rate",
+        f"- Tenure under 2 years (n={s['tenure_under_2_n']}): "
+        f"{s['tenure_under_2_rate']:.1f}% attrition",
+        f"- Income under AED 5,000 (n={s['income_under_5000_n']}): "
+        f"{s['income_under_5000_rate']:.1f}% attrition",
+        "",
+        "## Stayed vs left (averages)",
+        "",
+        "| Metric | Stayed | Left |",
+        "|---|---:|---:|",
+        f"| Age | {s['stayed_means']['Age']:.1f} | {s['left_means']['Age']:.1f} |",
+        f"| Years at company | {s['stayed_means']['Years_At_Company']:.1f} | "
+        f"{s['left_means']['Years_At_Company']:.1f} |",
+        f"| Monthly income (AED) | {s['stayed_means']['Monthly_Income_AED']:,.0f} | "
+        f"{s['left_means']['Monthly_Income_AED']:,.0f} |",
+        f"| Job satisfaction (1-4) | {s['stayed_means']['Job_Satisfaction']:.2f} | "
+        f"{s['left_means']['Job_Satisfaction']:.2f} |",
+    ]
+    _table(lines, "Attrition by department", s["by_department"])
+    _table(lines, "Attrition by job satisfaction (1 = low, 4 = high)", s["by_satisfaction"])
+    _table(lines, "Attrition by work-life balance (1 = low, 4 = high)", s["by_work_life"])
+    _table(lines, "Attrition by overtime", s["by_overtime"])
+    _table(lines, "Attrition by job role", s["by_role"])
+    lines.append("")
+    path.write_text("\n".join(lines), encoding="utf-8")
 
-# KPI cards
-kpis = [
-    ('TOTAL EMPLOYEES', f'{len(df):,}', '#3b82f6'),
-    ('ATTRITION RATE', f'{attr_rate:.1f}%', '#f43f5e'),
-    ('ACTIVE STAFF', f'{(df["Attrition"]=="No").sum():,}', '#10b981'),
-    ('AVG SALARY', f'AED {monthly_income.mean():,.0f}', '#f59e0b'),
-]
-for i, (lbl, val, col) in enumerate(kpis):
-    ax = fig.add_axes([0.03+i*0.245, 0.78, 0.22, 0.12])
-    ax.set_facecolor('#1e293b'); ax.set_xticks([]); ax.set_yticks([])
-    for sp in ax.spines.values(): sp.set_edgecolor(col); sp.set_linewidth(2)
-    ax.text(0.5, 0.70, val, ha='center', va='center', fontsize=18,
-            fontweight='bold', color=col, transform=ax.transAxes)
-    ax.text(0.5, 0.22, lbl, ha='center', va='center', fontsize=9,
-            color='#94a3b8', transform=ax.transAxes)
 
-# Chart 1 - Attrition by Department
-ax1 = fig.add_axes([0.03, 0.43, 0.28, 0.30])
-ax1.set_facecolor('#1e293b')
-dept_attr = df.groupby('Department')['Attrition'].apply(lambda x: (x=='Yes').mean()*100)
-bars = ax1.barh(dept_attr.index, dept_attr.values, color=colors, edgecolor='none', height=0.6)
-ax1.set_title('Attrition Rate by Department (%)', color='white', fontsize=10, pad=8)
-ax1.tick_params(colors='#94a3b8', labelsize=8)
-for sp in ['top','right']: ax1.spines[sp].set_visible(False)
-for sp in ['bottom','left']: ax1.spines[sp].set_color('#334155')
-for bar, val in zip(bars, dept_attr.values):
-    ax1.text(bar.get_width()+0.3, bar.get_y()+bar.get_height()/2,
-             f'{val:.1f}%', va='center', color='white', fontsize=8)
+def style_ax(ax, title):
+    ax.set_facecolor("#1e293b")
+    ax.set_title(title, color="white", fontsize=11, pad=10)
+    ax.tick_params(colors="#94a3b8", labelsize=9)
+    for side in ["top", "right"]:
+        ax.spines[side].set_visible(False)
+    for side in ["bottom", "left"]:
+        ax.spines[side].set_color("#334155")
+    ax.grid(axis="y", color="#334155", linewidth=0.5, alpha=0.6)
+    ax.set_axisbelow(True)
 
-# Chart 2 - Satisfaction vs Attrition
-ax2 = fig.add_axes([0.37, 0.43, 0.28, 0.30])
-ax2.set_facecolor('#1e293b')
-sat_attr = df.groupby('Job_Satisfaction')['Attrition'].apply(lambda x: (x=='Yes').mean()*100)
-ax2.bar(sat_attr.index, sat_attr.values, color=['#f43f5e','#f59e0b','#10b981','#3b82f6'],
-        edgecolor='none', width=0.6)
-ax2.set_title('Attrition by Job Satisfaction Level', color='white', fontsize=10, pad=8)
-ax2.set_xlabel('Satisfaction (1=Low, 4=High)', color='#94a3b8', fontsize=8)
-ax2.tick_params(colors='#94a3b8', labelsize=8)
-for sp in ['top','right']: ax2.spines[sp].set_visible(False)
-for sp in ['bottom','left']: ax2.spines[sp].set_color('#334155')
 
-# Chart 3 - Income distribution
-ax3 = fig.add_axes([0.71, 0.43, 0.27, 0.30])
-ax3.set_facecolor('#1e293b')
-yes_inc = df[df['Attrition']=='Yes']['Monthly_Income_AED']
-no_inc = df[df['Attrition']=='No']['Monthly_Income_AED']
-ax3.hist(yes_inc, bins=20, alpha=0.7, color='#f43f5e', label='Left', density=True)
-ax3.hist(no_inc, bins=20, alpha=0.7, color='#10b981', label='Stayed', density=True)
-ax3.set_title('Income Distribution: Left vs Stayed', color='white', fontsize=10, pad=8)
-ax3.tick_params(colors='#94a3b8', labelsize=8)
-ax3.legend(facecolor='#0f172a', labelcolor='white', fontsize=9)
-for sp in ['top','right']: ax3.spines[sp].set_visible(False)
-for sp in ['bottom','left']: ax3.spines[sp].set_color('#334155')
+def make_dashboard(df: pd.DataFrame, s: dict, path: Path) -> None:
+    fig = plt.figure(figsize=(16, 10), facecolor="#0f172a")
+    fig.text(0.5, 0.97, "HR EMPLOYEE ATTRITION ANALYSIS",
+             ha="center", fontsize=20, fontweight="bold", color="white")
+    fig.text(0.5, 0.935,
+             f"Sample dataset: {s['rows']:,} employees | Attrition rate: {s['rate']:.1f}% | "
+             "Python · Pandas · Matplotlib",
+             ha="center", fontsize=11, color="#94a3b8")
 
-# Chart 4 - Overtime impact
-ax4 = fig.add_axes([0.03, 0.05, 0.28, 0.30])
-ax4.set_facecolor('#1e293b')
-ot_attr = df.groupby('OverTime')['Attrition'].apply(lambda x: (x=='Yes').mean()*100)
-ax4.bar(ot_attr.index, ot_attr.values, color=['#10b981','#f43f5e'], edgecolor='none', width=0.5)
-ax4.set_title('Attrition Rate: Overtime vs No Overtime', color='white', fontsize=10, pad=8)
-ax4.tick_params(colors='#94a3b8', labelsize=8)
-ax4.set_ylabel('Attrition Rate (%)', color='#94a3b8', fontsize=9)
-for sp in ['top','right']: ax4.spines[sp].set_visible(False)
-for sp in ['bottom','left']: ax4.spines[sp].set_color('#334155')
-for i, (idx, val) in enumerate(ot_attr.items()):
-    ax4.text(i, val+0.5, f'{val:.1f}%', ha='center', color='white', fontsize=10, fontweight='bold')
+    kpis = [("TOTAL EMPLOYEES", f"{s['rows']:,}", "#3b82f6"),
+            ("ATTRITION RATE", f"{s['rate']:.1f}%", "#f43f5e"),
+            ("ACTIVE STAFF", f"{s['stayed']:,}", "#10b981"),
+            ("AVG MONTHLY INCOME", f"AED {s['avg_income']:,.0f}", "#f59e0b")]
+    for i, (label, value, colour) in enumerate(kpis):
+        ax = fig.add_axes([0.03 + i * 0.245, 0.80, 0.22, 0.11])
+        ax.set_facecolor("#1e293b"); ax.set_xticks([]); ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_edgecolor(colour); spine.set_linewidth(2)
+        ax.text(0.5, 0.68, value, ha="center", va="center", fontsize=19,
+                fontweight="bold", color=colour, transform=ax.transAxes)
+        ax.text(0.5, 0.22, label, ha="center", va="center", fontsize=9,
+                color="#94a3b8", transform=ax.transAxes)
 
-# Chart 5 - Age distribution
-ax5 = fig.add_axes([0.37, 0.05, 0.28, 0.30])
-ax5.set_facecolor('#1e293b')
-yes_age = df[df['Attrition']=='Yes']['Age']
-no_age = df[df['Attrition']=='No']['Age']
-ax5.hist(yes_age, bins=15, alpha=0.7, color='#f43f5e', label='Left', density=True)
-ax5.hist(no_age, bins=15, alpha=0.7, color='#3b82f6', label='Stayed', density=True)
-ax5.set_title('Age Distribution: Left vs Stayed', color='white', fontsize=10, pad=8)
-ax5.tick_params(colors='#94a3b8', labelsize=8)
-ax5.legend(facecolor='#0f172a', labelcolor='white', fontsize=9)
-for sp in ['top','right']: ax5.spines[sp].set_visible(False)
-for sp in ['bottom','left']: ax5.spines[sp].set_color('#334155')
+    colours = ["#f43f5e", "#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#06b6d4"]
+    dept = s["by_department"].sort_values("attrition_rate_pct")
+    ax = fig.add_axes([0.06, 0.44, 0.27, 0.30]); style_ax(ax, "Attrition Rate by Department (%)")
+    bars = ax.barh(dept.index, dept["attrition_rate_pct"], color=colours, height=0.6)
+    for bar, v in zip(bars, dept["attrition_rate_pct"]):
+        ax.text(v + 0.3, bar.get_y() + bar.get_height() / 2, f"{v:.1f}%",
+                va="center", color="white", fontsize=9)
 
-# Chart 6 - Key metrics table
-ax6 = fig.add_axes([0.71, 0.05, 0.27, 0.30])
-ax6.set_facecolor('#1e293b'); ax6.axis('off')
-stayed = df[df['Attrition']=='No']
-left = df[df['Attrition']=='Yes']
-rows = [
-    ['Metric', 'Stayed', 'Left'],
-    ['Avg Age', f"{stayed['Age'].mean():.1f}", f"{left['Age'].mean():.1f}"],
-    ['Avg Tenure', f"{stayed['Years_At_Company'].mean():.1f}y", f"{left['Years_At_Company'].mean():.1f}y"],
-    ['Avg Salary', f"AED {stayed['Monthly_Income_AED'].mean():,.0f}", f"AED {left['Monthly_Income_AED'].mean():,.0f}"],
-    ['Avg Satisfaction', f"{stayed['Job_Satisfaction'].mean():.1f}", f"{left['Job_Satisfaction'].mean():.1f}"],
-]
-for r, row in enumerate(rows):
-    for c, cell in enumerate(row):
-        color = '#3b82f6' if r==0 else ('white' if c==0 else ('#10b981' if c==1 else '#f43f5e'))
-        weight = 'bold' if r==0 else 'normal'
-        ax6.text(c/3+0.02, 1-r*0.18-0.05, cell, transform=ax6.transAxes,
-                color=color, fontsize=9, fontweight=weight, va='top')
-ax6.set_title('Key Attrition Indicators', color='white', fontsize=10, pad=8)
+    sat = s["by_satisfaction"]
+    ax = fig.add_axes([0.40, 0.44, 0.27, 0.30]); style_ax(ax, "Attrition by Job Satisfaction Level")
+    bars = ax.bar(sat.index.astype(str), sat["attrition_rate_pct"],
+                  color=["#f43f5e", "#f59e0b", "#10b981", "#3b82f6"], width=0.6)
+    ax.set_xlabel("Satisfaction (1 = low, 4 = high)", color="#94a3b8", fontsize=9)
+    for bar, v in zip(bars, sat["attrition_rate_pct"]):
+        ax.text(bar.get_x() + bar.get_width() / 2, v + 0.5, f"{v:.1f}%",
+                ha="center", color="white", fontsize=9)
 
-plt.savefig('/home/claude/project4/hr_attrition_dashboard.png', dpi=150,
-            bbox_inches='tight', facecolor='#0f172a')
-print("\nDashboard saved.")
+    ax = fig.add_axes([0.74, 0.44, 0.23, 0.30]); style_ax(ax, "Income: Left vs Stayed")
+    ax.hist(df.loc[df["Left"] == 1, "Monthly_Income_AED"], bins=20, alpha=0.7,
+            color="#f43f5e", label="Left", density=True)
+    ax.hist(df.loc[df["Left"] == 0, "Monthly_Income_AED"], bins=20, alpha=0.7,
+            color="#10b981", label="Stayed", density=True)
+    ax.legend(facecolor="#0f172a", labelcolor="white", fontsize=9)
+
+    ot = s["by_overtime"].reindex(["No", "Yes"])
+    ax = fig.add_axes([0.06, 0.07, 0.27, 0.30]); style_ax(ax, "Attrition: Overtime vs No Overtime")
+    bars = ax.bar(["No overtime", "Overtime"], ot["attrition_rate_pct"],
+                  color=["#10b981", "#f43f5e"], width=0.55)
+    for bar, v in zip(bars, ot["attrition_rate_pct"]):
+        ax.text(bar.get_x() + bar.get_width() / 2, v + 0.5, f"{v:.1f}%",
+                ha="center", color="white", fontsize=11, fontweight="bold")
+
+    ax = fig.add_axes([0.40, 0.07, 0.27, 0.30]); style_ax(ax, "Age: Left vs Stayed")
+    ax.hist(df.loc[df["Left"] == 1, "Age"], bins=15, alpha=0.7,
+            color="#f43f5e", label="Left", density=True)
+    ax.hist(df.loc[df["Left"] == 0, "Age"], bins=15, alpha=0.7,
+            color="#3b82f6", label="Stayed", density=True)
+    ax.legend(facecolor="#0f172a", labelcolor="white", fontsize=9)
+
+    ax = fig.add_axes([0.74, 0.07, 0.23, 0.30]); style_ax(ax, "Key Indicators (averages)")
+    ax.axis("off")
+    rows = [["Metric", "Stayed", "Left"],
+            ["Age", f"{s['stayed_means']['Age']:.1f}", f"{s['left_means']['Age']:.1f}"],
+            ["Tenure", f"{s['stayed_means']['Years_At_Company']:.1f} yrs",
+             f"{s['left_means']['Years_At_Company']:.1f} yrs"],
+            ["Income", f"AED {s['stayed_means']['Monthly_Income_AED']:,.0f}",
+             f"AED {s['left_means']['Monthly_Income_AED']:,.0f}"],
+            ["Satisfaction", f"{s['stayed_means']['Job_Satisfaction']:.2f}",
+             f"{s['left_means']['Job_Satisfaction']:.2f}"]]
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            colour = "#3b82f6" if r == 0 else ("white" if c == 0 else
+                                               ("#10b981" if c == 1 else "#f43f5e"))
+            ax.text(c / 3 + 0.02, 0.92 - r * 0.18, cell, transform=ax.transAxes,
+                    color=colour, fontsize=10,
+                    fontweight="bold" if r == 0 else "normal", va="top")
+
+    fig.savefig(path, dpi=150, facecolor="#0f172a")
+    plt.close(fig)
+
+
+def main() -> None:
+    df = load_and_clean(BASE / "hr_attrition_data.csv")
+    s = summarise(df)
+    print("=" * 56)
+    print("HR EMPLOYEE ATTRITION ANALYSIS (sample dataset)")
+    print("=" * 56)
+    print(f"Employees: {s['rows']:,} | Left: {s['left']:,} | Stayed: {s['stayed']:,}")
+    print(f"Attrition rate: {s['rate']:.1f}%")
+    print("\nAttrition by department:")
+    for name, r in s["by_department"].iterrows():
+        print(f"  {name:<12} {r['attrition_rate_pct']:.1f}%  ({int(r['left'])}/{int(r['employees'])})")
+    print("\nAttrition by satisfaction level:")
+    for name, r in s["by_satisfaction"].iterrows():
+        print(f"  Level {name}: {r['attrition_rate_pct']:.1f}%")
+    print(f"\nOvertime attrition is {s['overtime_ratio']:.2f}x non-overtime.")
+    write_summary(s, BASE / "results_summary.md")
+    make_dashboard(df, s, BASE / "hr_attrition_dashboard.png")
+    print("\nSaved: results_summary.md, hr_attrition_dashboard.png")
+
+
+if __name__ == "__main__":
+    main()
